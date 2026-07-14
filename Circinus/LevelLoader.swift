@@ -8,9 +8,11 @@ struct TileData: Codable {
     let locked: Bool?
 
     // §1–§6: optional mechanic fields — absent = no special behaviour.
-    // Defaults to nil so existing memberwise callers (e.g. fallbackLevels())
-    // don't need to pass these arguments, and old JSON without these keys
-    // decodes cleanly (Codable treats absent optional keys as nil).
+    // Declared WITHOUT default values: a `let` with an assigned default is
+    // excluded from the synthesized Codable conformance, which silently
+    // dropped role/quantumGroup/fragileLimit from every decoded level.
+    // The custom initializer below keeps memberwise callers (e.g.
+    // fallbackLevels()) compiling without passing these arguments.
     //
     // role encoding:
     //   "diode"               → TileRole.diode
@@ -20,9 +22,19 @@ struct TileData: Codable {
     //   "sink:left:blue"      → TileRole.sink(side: .left, required: .blue)
     //   "superposed:0:2"      → TileRole.superposed(stateA:0, stateB:2,
     //                                               collapsed:false, pickedB:false)
-    let role: String?         = nil
-    let quantumGroup: String? = nil     // §3 — co-rotation tag
-    let fragileLimit: Int?    = nil     // §4 — companion to role = "fragile"
+    let role: String?
+    let quantumGroup: String?           // §3 — co-rotation tag
+    let fragileLimit: Int?              // §4 — companion to role = "fragile"
+
+    init(type: String, rotation: Int, locked: Bool? = nil,
+         role: String? = nil, quantumGroup: String? = nil, fragileLimit: Int? = nil) {
+        self.type = type
+        self.rotation = rotation
+        self.locked = locked
+        self.role = role
+        self.quantumGroup = quantumGroup
+        self.fragileLimit = fragileLimit
+    }
 
     /// Parsed `TileRole` value.  Returns `.normal` for any unknown/absent role
     /// so old levels and hand-edited JSON degrade gracefully.

@@ -89,9 +89,39 @@ final class GameScene: SKScene {
     private var moveCount: Int = 0 {
         didSet {
             movesLabel?.text = "\(moveCount)"
+            movesLabel?.fontColor = movesDisplayColor()
             undoButton?.alpha = undoStack.isEmpty ? 0.3 : 1.0
         }
     }
+
+    /// Par-aware colour for the moves counter: green while on 3★ pace,
+    /// gold in 2★ territory, red once the solve has dropped to 1★. Gives
+    /// the player live feedback on their star trajectory without extra UI.
+    private func movesDisplayColor() -> UIColor {
+        guard par > 0, moveCount > 0 else { return .white }
+        if moveCount <= par     { return TileNode.colorConnected }
+        if moveCount <= par * 2 { return TileNode.colorGold }
+        return UIColor(red: 0.95, green: 0.40, blue: 0.40, alpha: 1)
+    }
+
+    // Number of levels in the active pack, injected by GameViewController.
+    // Used for the "N/M" HUD indicator and the last-level check on the win
+    // banner (the previous LevelLoader re-load returned 0 when the app was
+    // running on fallback levels, which hid the Next button incorrectly).
+    var totalLevelCount: Int = 0
+
+    // Best move count recorded BEFORE this solve was saved — captured at win
+    // time so the banner can show a "NEW BEST!" badge.
+    private var previousBestMoves: Int = 0
+
+    // Idle-nudge bookkeeping: last time the player touched the scene.
+    private var lastInteractionTime: TimeInterval = 0
+
+    // Rising-edge tracking for error pulses: a diode that stays blocked (or
+    // a wire that stays shorted) across several moves should announce itself
+    // once when the state arises, not buzz on every subsequent solver pass.
+    private var lastBlockedDiodes: Set<GridCoord> = []
+    private var lastShortedTiles: Set<GridCoord> = []
 
     private var solverWorkItem: DispatchWorkItem?
 
@@ -132,6 +162,30 @@ final class GameScene: SKScene {
             showCollapseOverlay(for: tile, row: pressedRow, col: pressedCol)
             longPressStart = nil   // consumed — don't re-fire
         }
+
+        // Idle nudge: if the player has been staring at an unsolved board
+        // for 25 s without touching anything, gently pulse the hint button.
+        // Re-arms after each nudge; suppressed while any overlay is up.
+        if !isSolved, timerActive, hintsRemaining > 0,
+           tutorialOverlay == nil, bannerNode == nil,
+           confirmOverlay == nil, collapseOverlay == nil,
+           lastInteractionTime > 0,
+           CACurrentMediaTime() - lastInteractionTime > 25 {
+            lastInteractionTime = CACurrentMediaTime()
+            nudgeHintButton()
+        }
+    }
+
+    /// Two soft scale pulses on the hint button — a "psst, I can help"
+    /// signal that doesn't interrupt play or cost anything.
+    private func nudgeHintButton() {
+        guard let button = hintButton else { return }
+        let up   = SKAction.scale(to: 1.18, duration: 0.18)
+        up.timingMode = .easeOut
+        let down = SKAction.scale(to: 1.0, duration: 0.18)
+        down.timingMode = .easeIn
+        button.run(SKAction.sequence([up, down, SKAction.wait(forDuration: 0.12), up, down]),
+                   withKey: "hintNudge")
     }
 
     override func didChangeSize(_ oldSize: CGSize) {
@@ -193,7 +247,7 @@ final class GameScene: SKScene {
         levelLabel.verticalAlignmentMode = .center
         levelLabel.position = CGPoint(x: size.width / 2, y: hudY)
         levelLabel.zPosition = 90
-        levelLabel.text = levelData?.name ?? ""
+        levelLabel.text = levelTitleText()
         addChild(levelLabel)
 
         // Restart button (top-right area)
@@ -221,12 +275,13 @@ final class GameScene: SKScene {
         movesIcon.fontColor = UIColor(white: 0.40, alpha: 1)
         movesIcon.position = CGPoint(x: 50, y: row2Y + 10)
         movesIcon.horizontalAlignmentMode = .center
+        movesIcon.name = "movesIcon"
         movesIcon.zPosition = 90
         addChild(movesIcon)
 
         movesLabel = SKLabelNode(fontNamed: "AvenirNext-Bold")
         movesLabel.fontSize = 20
-        movesLabel.fontColor = .white
+        movesLabel.fontColor = movesDisplayColor()
         movesLabel.horizontalAlignmentMode = .center
         movesLabel.verticalAlignmentMode = .top
         movesLabel.position = CGPoint(x: 50, y: row2Y)
@@ -241,6 +296,7 @@ final class GameScene: SKScene {
         parIcon.fontColor = UIColor(white: 0.40, alpha: 1)
         parIcon.position = CGPoint(x: 120, y: row2Y + 10)
         parIcon.horizontalAlignmentMode = .center
+        parIcon.name = "parIcon"
         parIcon.zPosition = 90
         addChild(parIcon)
 
@@ -261,6 +317,7 @@ final class GameScene: SKScene {
         timerIcon.fontColor = UIColor(white: 0.40, alpha: 1)
         timerIcon.position = CGPoint(x: size.width - 120, y: row2Y + 10)
         timerIcon.horizontalAlignmentMode = .center
+        timerIcon.name = "timerIcon"
         timerIcon.zPosition = 90
         addChild(timerIcon)
 
@@ -357,6 +414,17 @@ final class GameScene: SKScene {
         addChild(bestLabel)
     }
 
+    /// HUD title: level name plus a "N/M" pack-progress indicator when the
+    /// total level count is known. Seeing position-in-pack is a cheap but
+    /// effective engagement signal ("only two levels left!").
+    private func levelTitleText() -> String {
+        guard let ld = levelData else { return "" }
+        if totalLevelCount > 0 {
+            return "\(ld.name) \u{00B7} \(ld.id)/\(totalLevelCount)"
+        }
+        return ld.name
+    }
+
     // MARK: - Load level
 
     func loadLevel(_ levelData: LevelData) {
@@ -384,6 +452,10 @@ final class GameScene: SKScene {
         self.collapseTargetRow = -1
         self.collapseTargetCol = -1
         self.longPressStart    = nil
+        self.previousBestMoves = 0
+        self.lastInteractionTime = CACurrentMediaTime()
+        self.lastBlockedDiodes = []
+        self.lastShortedTiles = []
 
         // Store solution rotations from JSON
         solutionRotations = levelData.tiles.map { row in row.map { $0.rotation } }
@@ -397,7 +469,7 @@ final class GameScene: SKScene {
         gridContainer.zPosition = 10
         addChild(gridContainer)
 
-        levelLabel?.text = levelData.name
+        levelLabel?.text = levelTitleText()
         parLabel?.text = "\(levelData.par)"
         hintCountLabel?.text = "\(hintsRemaining)"
 
@@ -424,23 +496,37 @@ final class GameScene: SKScene {
 
                 let isLocked = td.locked == true
 
-                // Shuffle initial rotations for non-locked tiles
+                // Shuffle initial rotations for non-locked tiles.
+                //
+                // The scramble must avoid rotations that are merely a
+                // different NUMBER but the same SHAPE as the solution: a
+                // straight pipe at rotation 1 and 3 exposes identical faces,
+                // so "any rotation ≠ solutionRot" could hand the player an
+                // already-solved tile (or even an already-solved board).
+                // We therefore compare connection sets — except for diodes,
+                // where direction matters and only the exact solution
+                // rotation is excluded.
                 let solutionRot = td.rotation
                 let initialRot: Int
                 if isLocked {
                     initialRot = solutionRot
                 } else {
-                    // Randomize to a rotation different from solution (if possible)
-                    var scrambled = Int.random(in: 0...3)
-                    // For types with rotational symmetry, just pick random
-                    if tileType != .cross {
-                        var attempts = 0
-                        while scrambled == solutionRot && attempts < 10 {
-                            scrambled = Int.random(in: 0...3)
-                            attempts += 1
-                        }
+                    func connections(at rotation: Int) -> Set<ConnectionSide> {
+                        Set(tileType.canonicalConnections.map { side in
+                            var s = side
+                            for _ in 0..<(((rotation % 4) + 4) % 4) { s = s.rotatedCW }
+                            return s
+                        })
                     }
-                    initialRot = scrambled
+                    let isDiode = td.parsedRole.isDiode
+                    let solutionShape = connections(at: solutionRot)
+                    let candidates = (0...3).filter { r in
+                        isDiode ? r != solutionRot % 4
+                                : connections(at: r) != solutionShape
+                    }
+                    // Fully symmetric tiles (cross, empty) have no distinct
+                    // rotation — any value is fine.
+                    initialRot = candidates.randomElement() ?? Int.random(in: 0...3)
                 }
 
                 // Try to dequeue a recycled tile of the same type and size
@@ -609,6 +695,7 @@ final class GameScene: SKScene {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
+        lastInteractionTime = CACurrentMediaTime()
 
         // Tutorial intercepts all input while visible
         if let tutorial = tutorialOverlay {
@@ -714,7 +801,10 @@ final class GameScene: SKScene {
         for row in 0..<tileGrid.count {
             for col in 0..<tileGrid[row].count {
                 let tile = tileGrid[row][col]
-                guard !tile.isLocked else { continue }
+                // Broken and empty tiles must not enter the press flow at
+                // all — previously a tap on a broken tile still counted a
+                // move and pushed a bogus undo entry.
+                guard !tile.isLocked, !tile.isBroken, tile.tileType != .empty else { continue }
 
                 let tileFrame = tile.calculateAccumulatedFrame()
                 if tileFrame.contains(loc) {
@@ -744,15 +834,31 @@ final class GameScene: SKScene {
             if tileFrame.contains(loc) {
                 dismissHintSpotlight()
 
+                // `rotate()` silently ignores the request while a rotation
+                // animation is in flight (and no-ops for locked/broken
+                // tiles) — its completion never fires in that case. Bail
+                // out BEFORE pushing undo entries, otherwise a rapid
+                // double-tap leaves a phantom entry on the undo stack.
+                guard tile.isRotatable else {
+                    pressedTile = nil
+                    pressedRow = -1
+                    pressedCol = -1
+                    return
+                }
+
                 if let group = tile.quantumGroup {
                     // §3 Quantum: rotate every tile in the group atomically.
                     // All entries share one undoGroupID so performUndo reverses
                     // the whole group in a single undo tap.
+                    // Non-rotatable members (locked/broken/mid-animation) are
+                    // excluded: rotate() would either no-op on them or drop
+                    // the completion, deadlocking the group counter.
                     let undoID = UUID().uuidString
                     var groupTiles: [(tile: TileNode, row: Int, col: Int)] = []
                     for r in 0..<tileGrid.count {
                         for c in 0..<tileGrid[r].count {
-                            if tileGrid[r][c].quantumGroup == group {
+                            if tileGrid[r][c].quantumGroup == group,
+                               tileGrid[r][c].isRotatable {
                                 groupTiles.append((tileGrid[r][c], r, c))
                             }
                         }
@@ -837,12 +943,16 @@ final class GameScene: SKScene {
             return
         }
 
-        // Find incorrectly rotated, non-locked tiles
+        // Find incorrectly rotated, non-locked tiles. Broken tiles can't be
+        // fixed by rotating, and uncollapsed superposed tiles need a collapse
+        // choice rather than a rotation — the "N taps to solve" badge would
+        // be misleading on both, so they are excluded from hint targets.
         var candidates: [(Int, Int)] = []
         for row in 0..<tileGrid.count {
             for col in 0..<tileGrid[row].count {
                 let tile = tileGrid[row][col]
-                guard !tile.isLocked else { continue }
+                guard !tile.isLocked, !tile.isBroken else { continue }
+                if case .superposed(_, _, false, _) = tile.role { continue }
                 if !tile.isCorrectlyRotated {
                     candidates.append((row, col))
                 }
@@ -1128,7 +1238,7 @@ final class GameScene: SKScene {
             SKAction.fadeAlpha(to: 0.65, duration: 0.04),
             SKAction.fadeAlpha(to: 1.00, duration: 0.12)
         ]))
-        SoundManager.shared.playRotate()
+        SoundManager.shared.playCollapse()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 
         // Push undo — stores the pre-collapse role so performUndo can
@@ -1380,22 +1490,37 @@ final class GameScene: SKScene {
         for row in 0..<tileGrid.count {
             for col in 0..<tileGrid[row].count {
                 let coord = GridCoord(col: col, row: row)
-                tileGrid[row][col].isConnected = result.connectedTiles.contains(coord)
+                let tile = tileGrid[row][col]
+                tile.isConnected = result.connectedTiles.contains(coord)
+                // §1–§2: paint the live energy colour the solver computed.
+                // Set AFTER isConnected so the coloured tint wins over the
+                // plain green connection sweep on energised tiles.
+                tile.currentEnergy = result.energy[coord] ?? .none
+                tile.isSinkSatisfied = result.satisfiedSinks.contains(coord)
             }
         }
 
-        // §5 Diode: fire a one-shot rejection pulse on every diode that
-        // blocked flow this pass. Skipped on a solved board — no need to
-        // flag errors when the puzzle is already won.
+        // §1 Short circuits and §5 blocked diodes: fire one-shot error
+        // pulses on the RISING EDGE only (newly blocked/shorted since the
+        // previous pass), so a persistent error doesn't buzz on every move.
+        // Skipped on a solved board — no need to flag errors when the
+        // puzzle is already won.
         if !result.isSolved {
-            for coord in result.blockedDiodes {
+            for coord in result.blockedDiodes.subtracting(lastBlockedDiodes) {
                 tileGrid[coord.row][coord.col].showRejectionPulse()
             }
+            for coord in result.shortedTiles.subtracting(lastShortedTiles) {
+                tileGrid[coord.row][coord.col].showShortPulse()
+            }
         }
+        lastBlockedDiodes = result.blockedDiodes
+        lastShortedTiles = result.shortedTiles
 
         if result.isSolved && !isSolved {
             isSolved = true
             timerActive = false
+            // Capture the pre-save best so the banner can flag a new record.
+            previousBestMoves = LevelProgress.bestMoves(for: levelData.id)
             let stars = calculateStars()
             let choreo = ChoreographyAnalyzer.analyze(trace: moveTrace, level: levelData)
             triggerWinSequence(moveStars: stars, choreoScore: choreo)
@@ -1555,6 +1680,44 @@ final class GameScene: SKScene {
         subtitle.horizontalAlignmentMode = .center
         banner.addChild(subtitle)
 
+        // "NEW BEST!" ribbon — pinned to the card's top edge when this solve
+        // beat (or set) the stored best move count. previousBestMoves was
+        // captured in checkCompletion before the delegate persisted the run.
+        if moveCount > 0 && (previousBestMoves == 0 || moveCount < previousBestMoves) {
+            let ribbonW: CGFloat = 116
+            let ribbon = SKShapeNode(rectOf: CGSize(width: ribbonW, height: 26), cornerRadius: 13)
+            ribbon.fillColor = TileNode.colorGold
+            ribbon.strokeColor = UIColor(red: 0.85, green: 0.65, blue: 0.10, alpha: 1)
+            ribbon.lineWidth = 1
+            ribbon.position = CGPoint(x: 0, y: cardH / 2)
+            ribbon.zPosition = 3
+            banner.addChild(ribbon)
+
+            let ribbonLabel = SKLabelNode(fontNamed: "AvenirNext-Heavy")
+            ribbonLabel.text = "NEW BEST!"
+            ribbonLabel.fontSize = 13
+            ribbonLabel.fontColor = UIColor(red: 0.10, green: 0.09, blue: 0.03, alpha: 1)
+            ribbonLabel.verticalAlignmentMode = .center
+            ribbonLabel.horizontalAlignmentMode = .center
+            ribbonLabel.position = CGPoint(x: 0, y: cardH / 2)
+            ribbonLabel.zPosition = 4
+            ribbonLabel.accessibilityLabel = "New best move count"
+            ribbonLabel.isAccessibilityElement = true
+            banner.addChild(ribbonLabel)
+
+            // Pop-in after the banner settles.
+            for node in [ribbon, ribbonLabel] {
+                node.setScale(0)
+                let pop = SKAction.sequence([
+                    SKAction.wait(forDuration: 0.45),
+                    SKAction.scale(to: 1.15, duration: 0.16),
+                    SKAction.scale(to: 1.0, duration: 0.10)
+                ])
+                pop.timingMode = .easeOut
+                node.run(pop)
+            }
+        }
+
         // Time
         let mins = Int(elapsedTime) / 60
         let secs = Int(elapsedTime) % 60
@@ -1689,7 +1852,12 @@ final class GameScene: SKScene {
 
         // MARK: Action buttons
 
-        let isLastLevel = levelData.id >= (try? LevelLoader.load().levels.count) ?? 0
+        // Use the injected pack size; re-loading LevelLoader here returned 0
+        // when running on fallback levels, which wrongly hid the Next button.
+        let knownCount = totalLevelCount > 0
+            ? totalLevelCount
+            : ((try? LevelLoader.load().levels.count) ?? Int.max)
+        let isLastLevel = levelData.id >= knownCount
         let buttonY: CGFloat = -62
 
         if !isLastLevel {

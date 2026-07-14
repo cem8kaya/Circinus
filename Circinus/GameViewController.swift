@@ -796,6 +796,7 @@ final class GameViewController: UIViewController {
         let scene = GameScene(size: skView.bounds.size)
         scene.scaleMode = .resizeFill
         scene.gameDelegate = self
+        scene.totalLevelCount = allLevels.count
         skView.presentScene(scene, transition: .push(with: .left, duration: 0.3))
         scene.loadLevel(allLevels[levelIndex - 1])
     }

@@ -100,15 +100,20 @@ final class PuzzleSolver {
     /// If multiple branches solve, the one with the fewest state-B choices
     /// is returned (the all-state-A branch, mask 0, is tried first).
     static func solve(grid: [[TileNode]], cols: Int, rows: Int) -> SolveResult {
-        let superposed = collectUncollapsedSuperposed(grid: grid, cols: cols, rows: rows)
+        var superposed = collectUncollapsedSuperposed(grid: grid, cols: cols, rows: rows)
 
         // Level-design contract: max 4 uncollapsed superposed tiles per level.
-        // Document in the level JSON schema: more than 4 is undefined behaviour.
-        precondition(
-            superposed.count <= 4,
-            "Level has \(superposed.count) uncollapsed superposed tiles; max is 4. " +
-            "Reduce in the level JSON or collapse tiles before play begins."
-        )
+        // A malformed level must not crash the shipped game, so this is a
+        // debug-only assertion; in release the branching set is clamped to
+        // the first 4 tiles and the remainder keep their union connections
+        // (the puzzle may be unwinnable, but the app stays alive).
+        if superposed.count > 4 {
+            assertionFailure(
+                "Level has \(superposed.count) uncollapsed superposed tiles; max is 4. " +
+                "Reduce in the level JSON or collapse tiles before play begins."
+            )
+            superposed = Array(superposed.prefix(4))
+        }
 
         // Fast path: no superposed tiles — no branching overhead.
         if superposed.isEmpty {

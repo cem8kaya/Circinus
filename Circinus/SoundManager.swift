@@ -113,4 +113,33 @@ final class SoundManager {
     func playUndo() {
         playTone(frequency: 600, duration: 0.04, volume: 0.07)
     }
+
+    /// Descending crack for a shattered fragile tile (§4 Overload).
+    func playBreak() {
+        playChime(frequencies: [
+            (420, 0.06, 0.12),
+            (240, 0.10, 0.10)
+        ])
+    }
+
+    /// Low thud when a diode blocks backwards flow (§5).
+    func playBlocked() {
+        playTone(frequency: 180, duration: 0.07, volume: 0.09)
+    }
+
+    /// Dissonant buzz for a short circuit (§1 colour collision).
+    func playShort() {
+        playChime(frequencies: [
+            (220, 0.06, 0.10),
+            (196, 0.08, 0.10)
+        ])
+    }
+
+    /// Shimmering resolve when a superposition collapses to one state (§6).
+    func playCollapse() {
+        playChime(frequencies: [
+            (1046, 0.05, 0.08),
+            (1568, 0.08, 0.07)
+        ])
+    }
 }

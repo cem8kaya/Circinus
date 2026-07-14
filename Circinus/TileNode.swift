@@ -252,6 +252,16 @@ final class TileNode: SKNode {
         }
     }
 
+    /// §2 Sink satisfaction: set by GameScene from SolveResult.satisfiedSinks.
+    /// Fires a one-shot gold celebration pulse on the rising edge only, so
+    /// repeated solver passes don't re-trigger the animation.
+    var isSinkSatisfied: Bool = false {
+        didSet {
+            guard isSinkSatisfied != oldValue else { return }
+            if isSinkSatisfied { showSinkSatisfiedPulse() }
+        }
+    }
+
     // MARK: Derived mechanic queries
 
     /// Rotation budget remaining before this fragile tile shatters.
@@ -348,8 +358,24 @@ final class TileNode: SKNode {
     }
 
     /// Whether the tile is at a rotation that produces the same connections as the solution.
+    ///
+    /// §5 Diode exception: a straight diode at rotation 1 and 3 exposes the same
+    /// two faces but conducts in opposite directions, so connection-set equality
+    /// is not enough — diodes require an exact rotation match. Without this the
+    /// hint system considers a backwards diode "correct" and never flags it.
     var isCorrectlyRotated: Bool {
-        activeConnections == connectionsAt(rotation: solutionRotation)
+        if role.isDiode {
+            return (rotationSteps % 4) == (solutionRotation % 4)
+        }
+        return activeConnections == connectionsAt(rotation: solutionRotation)
+    }
+
+    /// True when the tile can accept a player rotation right now.
+    /// GameScene must consult this BEFORE pushing an undo entry or counting
+    /// a move: `rotate()` silently drops the request while `isAnimating`
+    /// (without calling its completion), and no-ops for locked/broken tiles.
+    var isRotatable: Bool {
+        !isAnimating && !isLocked && !isBroken && tileType != .empty
     }
 
     // MARK: - Init
@@ -848,7 +874,7 @@ final class TileNode: SKNode {
     /// budget. Pipes dim, a crack overlay appears, haptic thumps, and the
     /// tile stops accepting input (guarded by `isBroken` in `rotate`).
     private func animateBreak() {
-        SoundManager.shared.playRotate()  // reuse until a dedicated SFX ships
+        SoundManager.shared.playBreak()
         let heavy = UIImpactFeedbackGenerator(style: .heavy)
         heavy.impactOccurred()
 
@@ -1017,6 +1043,63 @@ final class TileNode: SKNode {
             SKAction.scale(to: 1.03, duration: 0.06),
             SKAction.scale(to: 1.00, duration: 0.05)
         ]), withKey: "rejectionClench")
+
+        SoundManager.shared.playBlocked()
+    }
+
+    /// §1 Short circuit: two different colours collided on this plain wire.
+    /// Red border flash + horizontal jitter. One-shot; `withKey` cancels any
+    /// in-flight instance so repeated solver passes stay clean.
+    func showShortPulse() {
+        guard !isBroken else { return }
+
+        let danger = UIColor(red: 0.98, green: 0.25, blue: 0.30, alpha: 1)
+
+        let flashIn = SKAction.customAction(withDuration: 0.15) { [weak self] _, elapsed in
+            guard let self = self else { return }
+            self.bgNode.strokeColor = TileNode.colorBGStroke.lerp(to: danger, t: CGFloat(elapsed / 0.15))
+        }
+        let flashOut = SKAction.customAction(withDuration: 0.35) { [weak self] _, elapsed in
+            guard let self = self else { return }
+            self.bgNode.strokeColor = danger.lerp(to: TileNode.colorBGStroke, t: CGFloat(elapsed / 0.35))
+        }
+        bgNode.run(SKAction.sequence([flashIn, flashOut]), withKey: "shortBorder")
+
+        bgNode.run(SKAction.sequence([
+            SKAction.moveBy(x: -3, y: 0, duration: 0.035),
+            SKAction.moveBy(x: 6, y: 0, duration: 0.035),
+            SKAction.moveBy(x: -6, y: 0, duration: 0.035),
+            SKAction.moveBy(x: 3, y: 0, duration: 0.035)
+        ]), withKey: "shortJitter")
+
+        SoundManager.shared.playShort()
+    }
+
+    /// §2 Sink celebration: gold expanding ring + brief stroke glow when the
+    /// sink first receives its required colour. Fired by the rising edge of
+    /// `isSinkSatisfied`.
+    func showSinkSatisfiedPulse() {
+        let ring = SKShapeNode(rectOf: CGSize(width: tileSize - 3, height: tileSize - 3),
+                               cornerRadius: 10)
+        ring.fillColor   = .clear
+        ring.strokeColor = TileNode.colorGold.withAlphaComponent(0.85)
+        ring.lineWidth   = 2.5
+        ring.zPosition   = 6
+        addChild(ring)
+
+        let expand = SKAction.scale(to: 1.45, duration: 0.45)
+        expand.timingMode = .easeOut
+        ring.run(SKAction.group([expand, SKAction.fadeOut(withDuration: 0.45)])) {
+            ring.removeFromParent()
+        }
+
+        let strokeFrom = TileNode.colorGold.withAlphaComponent(0.8)
+        bgNode.run(SKAction.customAction(withDuration: 0.5) { [weak self] _, elapsed in
+            guard let self = self else { return }
+            self.bgNode.strokeColor = strokeFrom.lerp(to: TileNode.colorBGStroke, t: CGFloat(elapsed / 0.5))
+        }, withKey: "sinkGlow")
+
+        SoundManager.shared.playConnect()
     }
 
     // MARK: - Connection animation
@@ -1096,11 +1179,15 @@ final class TileNode: SKNode {
     func resetForRecycling(rotation: Int, solutionRotation sol: Int) {
         solutionRotation = sol
         isConnected = false
+        isSinkSatisfied = false
         isAnimating = false
         rotationSteps = rotation % 4
         zRotation = -CGFloat(rotationSteps) * .pi / 2
         alpha = 1
         setScale(1)
+        // A hinted tile is elevated to z 145 by the hint spotlight; the pool
+        // is static across scenes, so the elevation must be cleared here.
+        zPosition = 0
         isLocked = false
 
         // Reset new mechanic state (§1–§5).
